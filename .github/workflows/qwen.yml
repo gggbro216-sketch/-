@@ -40,11 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           API="https://api.github.com/repos/${{ github.repository }}/codespaces"
-          LIST="$(curl -fsS -H "Authorization: Bearer $TOKEN" "$API" | python3 -c '
-import json, sys
-d = json.load(sys.stdin).get("codespaces", [])
-print("\n".join(c["name"] for c in d if c.get("state") in ("Available", "Starting", "Provisioning")))
-')"
+          LIST="$(curl -fsS -H "Authorization: Bearer $TOKEN" "$API" | python3 -c 'import json,sys;print(" ".join(c["name"] for c in json.load(sys.stdin).get("codespaces",[]) if c.get("state") in ("Available","Starting","Provisioning")))')"
           NAME="$(printf '%s\n' "$LIST" | grep -m1 -E "${WANT:-.}" || true)"
           if [ -z "$NAME" ]; then
             echo "::error::Codespace for this repo not found (want='$WANT'). Create it first (see header of this workflow)."
