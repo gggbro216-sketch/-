@@ -78,10 +78,19 @@ jobs:
         run: |
           set -euo pipefail
           NAME='${{ steps.cs.outputs.name }}'
-          gh codespace ssh -c "$NAME" -- "bash -s" < qwen-vm/remote-ollama.sh | tee "$RUNNER_TEMP/qwen.out" || {
-            echo "::error::gh codespace ssh failed — put a classic PAT with 'codespace' scope into secret GH_PAT"; exit 1; }
+          # remote-ollama.sh returns non-zero while the freshly created tunnel is
+          # still propagating in DNS; that is expected, the URL is printed anyway.
+          gh codespace ssh -c "$NAME" -- "bash -s" < qwen-vm/remote-ollama.sh | tee "$RUNNER_TEMP/qwen.out" || true
           URL="$(grep -m1 -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$RUNNER_TEMP/qwen.out" || true)"
-          [ -n "$URL" ] || { echo "::error::No tunnel URL in output"; exit 1; }
+          if [ -z "$URL" ]; then
+            echo "::error::gh codespace ssh failed — put a classic PAT with 'codespace' scope into secret GH_PAT"; exit 1
+          fi
+          # wait until the tunnel answers
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 10 "$URL/api/tags" >/dev/null 2>&1; then echo "tunnel ready after ${i}x5s"; break; fi
+            sleep 5
+          done
+          curl -fsS --max-time 10 "$URL/api/tags" >/dev/null || { echo "::error::Tunnel did not become reachable"; exit 1; }
           {
             echo "### Qwen endpoint"
             echo "- Base URL: \`${URL%/}/v1\`"

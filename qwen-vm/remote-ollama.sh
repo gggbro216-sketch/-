@@ -5,6 +5,8 @@
 set -euo pipefail
 
 MODEL="${MODEL:-qwen3:4b}"
+# Fast answers on a 2-vCPU Codespace: disable Qwen3 "thinking" unless asked.
+THINK="${OLLAMA_THINK:-false}"
 if ! command -v ollama >/dev/null 2>&1; then
   curl -fsSL https://ollama.com/install.sh | sh
 fi
@@ -31,5 +33,7 @@ echo
 echo "Base URL: ${URL%/}/v1"
 echo "Model:    $MODEL"
 echo
-curl -fsS -X POST "${URL%/}/v1/chat/completions" -H 'Content-Type: application/json' \
-  -d "{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"2+2?\"}]}" | head -c 300; echo
+echo "think:    $THINK"
+echo
+curl -fsS --max-time 300 -X POST "${URL%/}/v1/chat/completions" -H 'Content-Type: application/json' \
+  -d "{\"model\":\"$MODEL\",\"think\":$THINK,\"stream\":false,\"messages\":[{\"role\":\"user\",\"content\":\"2+2? Answer with one number.\"}]}" | head -c 300; echo
