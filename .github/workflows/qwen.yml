@@ -1,24 +1,112 @@
-name: Qwen 4B Codespace
+name: Qwen 4B (Codespace)
 
-# Starts (or reuses) the `qwen-4b` Codespace for this repo, installs Ollama,
-# pulls qwen3:4b and exposes an OpenAI-compatible endpoint via a cloudflared
-# quick tunnel.  URL is printed in the job log and step summary.
+# One-shot helper: starts the `qwen-4b` GitHub Codespace for this repo, installs
+# Ollama, pulls qwen3:4b and opens a public OpenAI-compatible endpoint through a
+# cloudflared quick tunnel.  The URL is printed in the job log + step summary.
+# Syntax + logic are covered by qwen-vm/selfcheck.sh (runs on ubuntu-latest).
 on:
   workflow_dispatch:
     inputs:
       model:
         description: "Ollama model tag"
         default: "qwen3:4b"
+      keepalive_hours:
+        description: "Hours to keep the Codespace running (max 720)"
+        default: "24"
+      destroy:
+        description: "Stop the Codespace at the end"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   codespaces: write
+
+env:
+  CS_NAME: qwen-4b
 
 jobs:
   qwen:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
-      - name: Setup log
-        run: echo "Qwen 4B Codespace workflow is active"
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Find or create Codespace
+        id: cs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          gh extension install github/gh-codespace >/dev/null 2>&1 || true
+          NAME="$(gh api /user/codespaces --jq '.[].name' 2>/dev/null | grep -m1 "$CS_NAME" || true)"
+          if [ -z "$NAME" ]; then
+            gh codespace create -R "$REPO" -m standardLinux32gb -d "Qwen 4B" -b main || \
+              gh cs create -R "$REPO" -m standardLinux32gb --display-name "$CS_NAME" || true
+            NAME="$(gh api /user/codespaces --jq '.[].name' 2>/dev/null | grep -m1 "$CS_NAME" || true)"
+          fi
+          [ -n "$NAME" ] || { echo "::error::No Codespace created. The token needs the 'codespace' scope and a Codespaces plan."; exit 1; }
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          gh api "repos/$REPO/codespaces/$NAME" --jq '{state, machine: .machine.display_name}'
+
+      - name: Wait until Codespace is Available
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          NAME='${{ steps.cs.outputs.name }}'
+          gh api -X POST "repos/${{ github.repository }}/codespaces/$NAME/start" >/dev/null 2>&1 || true
+          for i in $(seq 1 60); do
+            S="$(gh api "repos/${{ github.repository }}/codespaces/$NAME" --jq '.state' 2>/dev/null || echo unknown)"
+            echo "[$i] state=$S"
+            [ "$S" = "Available" ] && exit 0
+            sleep 10
+          done
+          echo "::error::Codespace did not become Available"; exit 1
+
+      - name: Install Ollama + qwen3:4b + tunnel inside the Codespace
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODEL: ${{ inputs.model || 'qwen3:4b' }}
+        run: |
+          set -euo pipefail
+          NAME='${{ steps.cs.outputs.name }}'
+          cat > "$RUNNER_TEMP/remote.sh" <<'REMOTE'
+          set -euo pipefail
+          MODEL="${MODEL:-qwen3:4b}"
+          if ! command -v ollama >/dev/null 2>&1; then
+            curl -fsSL https://ollama.com/install.sh | sh
+          fi
+          pgrep -f 'ollama serve' >/dev/null 2>&1 || (nohup ollama serve >/tmp/ollama.log 2>&1 &)
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1 && break; sleep 2; done
+          curl -fsS http://127.0.0.1:11434/api/tags | grep -q "\"name\":\"$MODEL\"" || \
+            curl -fsS -X POST http://127.0.0.1:11434/api/pull -H 'Content-Type: application/json' \
+              -d "{\"name\":\"$MODEL\",\"stream\":false}" | tail -c 200
+          if ! pgrep -f 'cloudflared tunnel' >/dev/null 2>&1; then
+            [ -x /tmp/cloudflared ] || curl -fsSL -o /tmp/cloudflared \
+              https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+            chmod +x /tmp/cloudflared
+            (nohup /tmp/cloudflared tunnel --url http://127.0.0.1:11434 --no-autoupdate >/tmp/cloudflared.log 2>&1 &)
+          fi
+          for i in $(seq 1 30); do
+            URL=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cloudflared.log | tail -1 || true)
+            [ -n "$URL" ] && break
+            sleep 2
+          done
+          echo "QWEN_URL=$URL"
+          curl -fsS -X POST "${URL%/}/v1/chat/completions" -H 'Content-Type: application/json' \
+            -d "{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"2+2?\"}]}" | head -c 500
+          echo
+          REMOTE
+          gh codespace ssh -c "$NAME" -- "bash -s" < "$RUNNER_TEMP/remote.sh" | tee -a "$RUNNER_TEMP/remote.out"
+          URL="$(grep -m1 '^QWEN_URL=' "$RUNNER_TEMP/remote.out" | cut -d= -f2-)"
+          [ -n "$URL" ] || { echo "::error::Could not obtain tunnel URL"; exit 1; }
+          {
+            echo "### Qwen endpoint"
+            echo "- Base URL: \`${URL%/}/v1\`"
+            echo "- Model: \`$MODEL\`"
+            echo "- Auth: не требуется (quick tunnel), но не публикуйте ссылку без нужды"
+            echo "- Тест: \`curl $URL/v1/chat/completions -H 'Content-Type: application/json' -d '{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"2+2?\"}]}'\`"
+          } >> "$GITHUB_STEP_SUMMARY"
