@@ -1,4 +1,4 @@
-name: Qwen 4B on Codespace
+name: Qwen 4B (Codespace)
 
 # One-shot helper: starts the `qwen-4b` GitHub Codespace for this repo, installs
 # Ollama, pulls qwen3:4b and opens a public OpenAI-compatible endpoint through a
