@@ -1,0 +1,21 @@
+name: Qwen self-check
+
+on:
+  push:
+    paths:
+      - "qwen-vm/**"
+      - ".github/workflows/qwen*.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selfcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PyYAML
+        run: python3 -m pip install -q pyyaml
+      - name: Validate Qwen workflows and scripts
+        run: bash qwen-vm/selfcheck.sh
