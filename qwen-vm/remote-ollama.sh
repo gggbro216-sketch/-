@@ -49,7 +49,7 @@ if [ -s "$RELAY_DIR/relay.py.new" ]; then
   NEW="$(sha256sum "$RELAY_DIR/relay.py.new" | cut -d' ' -f1)"
   if [ "$OLD" != "$NEW" ]; then
     mv -f "$RELAY_DIR/relay.py.new" "$RELAY_DIR/relay.py"
-    pkill -f 'relay.py' >/dev/null 2>&1 || true
+    pkill -f '[r]elay.py' >/dev/null 2>&1 || true
     sleep 1
     echo "relay.py updated ($NEW)"
   else
