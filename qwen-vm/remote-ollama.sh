@@ -95,6 +95,6 @@ fi
 
 curl -fsS --max-time 15 -H "Authorization: Bearer $RELAY_KEY" "http://127.0.0.1:$RELAY_PORT/health" >/dev/null 2>&1 \
   && echo "HEALTH_OK" || echo "HEALTH_FAIL"
-echo "RELAY_OK key=$RELAY_PORT model=$MODEL"
+echo "RELAY_OK key=$RELAY_PORT model=$MODEL sha=$(sha256sum "$RELAY_DIR/relay.py" 2>/dev/null | cut -c1-12 || true)"
 echo "Base URL: ${URL%/}/v1"
 echo "Auth:     Authorization: Bearer <QWEN_API_KEY>"
