@@ -23,7 +23,8 @@ ALLOWED = ("/v1/models", "/v1/chat/completions", "/api/tags", "/health")
 
 
 class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.0"          # httpx's default: Connection: close per response
+    protocol_version = "HTTP/1.1"          # cloudflared re-frames bodies; keep-alive is fine
+    # as long as every request body is fully drained before replying
 
     def log_message(self, *a):
         sys.stderr.write("[relay] " + (a[0] % a[1:]) + "\n")
@@ -33,7 +34,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Connection", "close")
         for k, v in extra:
             self.send_header(k, v)
         self.send_header("Content-Length", str(len(body)))
@@ -159,18 +159,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Connection", "close")
+            self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
-            self.close_connection = True
             try:
                 while True:
                     chunk = resp.read1(2048) if hasattr(resp, "read1") else resp.read(2048)
                     if not chunk:
                         break
-                    self.wfile.write(chunk)
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
                     self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):
-                pass
+                self.close_connection = True
             return
 
     def do_HEAD(self):
