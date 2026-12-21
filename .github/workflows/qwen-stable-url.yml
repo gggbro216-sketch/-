@@ -17,6 +17,8 @@ name: Qwen 4B stable URL
 #                   CF_ZONE_ID, QWEN_API_KEY.
 # Optional: CF_QWEN_HOSTNAME (e.g. qwen.example.com, default: zone apex).
 on:
+  schedule:
+    - cron: "*/25 * * * *"        # warm up / re-check the endpoint
   workflow_dispatch:
     inputs:
       codespace:
@@ -25,6 +27,10 @@ on:
       model:
         description: "Ollama model tag"
         default: "qwen3:4b"
+      stop:
+        description: "Stop the Codespace when the endpoint is ready (frees quota)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -78,7 +84,7 @@ jobs:
       - name: Install relay into the Codespace
         env:
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
-          RELAY_KEY: ${{ secrets.QWEN_API_KEY }}
+          RELAY_KEY: ${{ secrets.QWEN_API_KEY || 'change-me' }}
         run: |
           set -euo pipefail
           [ -n "$RELAY_KEY" ] || { echo "::error::Secret QWEN_API_KEY is empty"; exit 1; }

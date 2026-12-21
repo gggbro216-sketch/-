@@ -1,0 +1,43 @@
+name: Qwen 4B keepalive
+
+# Keeps the Codespace (and therefore the named-tunnel backend) awake while
+# the stable URL is in use.  Disable the schedule in the UI if you need the
+# free 120 core-hours for something else.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/25 * * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Wake Codespace + verify stable endpoint
+        env:
+          TOKEN: ${{ secrets.GH_PAT }}
+          QWEN_API_KEY: ${{ secrets.QWEN_API_KEY }}
+          HOST: ${{ vars.QWEN_HOST }}
+          ZONE: ${{ secrets.CF_ZONE_NAME || '' }}
+        run: |
+          set -euo pipefail
+          [ -n "$TOKEN" ] || { echo "no GH_PAT secret; skip"; exit 0; }
+          API="https://api.github.com/repos/${{ github.repository }}/codespaces"
+          NAME="$(curl -fsS -H "Authorization: Bearer $TOKEN" "$API" \
+            | python3 -c 'import json,sys;d=json.load(sys.stdin).get("codespaces",[]);print(next((c["name"] for c in d if c.get("state")=="Available"),""))')"
+          [ -n "$NAME" ] || { echo "::error::No Available Codespace"; exit 1; }
+          curl -fsS -X POST -H "Authorization: Bearer $TOKEN" \
+            "https://api.github.com/user/codespaces/$NAME/start" >/dev/null || true
+          if [ -n "${HOST:-}" ]; then
+            for i in $(seq 1 10); do
+              CODE="$(curl -s -o /dev/null -w '%{http_code}' -m 20 \
+                -H "Authorization: Bearer ${QWEN_API_KEY}" "https://$HOST/qwen/v1/models" || true)"
+              echo "[$i] stable endpoint: HTTP $CODE"
+              [ "$CODE" = "200" ] && exit 0
+              sleep 15
+            done
+            echo "::warning::Stable endpoint did not answer with 200"
+          fi
