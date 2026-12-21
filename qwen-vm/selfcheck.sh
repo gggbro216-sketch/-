@@ -28,9 +28,11 @@ PY
 python3 - "$WF" "$ROOT" <<'PY'
 import re, sys, pathlib, subprocess
 src = pathlib.Path(sys.argv[1]).read_text()
-m = re.search(r"<<'REMOTE'\n(.*?)\nREMOTE\n", src, re.S)
+m = re.search(r"<<'REMOTE'\n(.*?)\n\s*REMOTE\n", src, re.S)
 assert m, "no REMOTE heredoc"
-body = m.group(1)
+raw = m.group(1).splitlines()
+pad = min((len(l) - len(l.lstrip(" ")) for l in raw if l.strip()), default=0)
+body = "\n".join(l[pad:] if l.strip() else "" for l in raw) + "\n"
 out = pathlib.Path(sys.argv[2]) / "qwen-vm" / "remote-check.sh"
 out.write_text(body)
 r = subprocess.run(["bash", "-n", str(out)], capture_output=True, text=True)

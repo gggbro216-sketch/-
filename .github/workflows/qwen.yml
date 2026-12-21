@@ -74,32 +74,32 @@ jobs:
           set -euo pipefail
           NAME='${{ steps.cs.outputs.name }}'
           cat > "$RUNNER_TEMP/remote.sh" <<'REMOTE'
-set -euo pipefail
-MODEL="${MODEL:-qwen3:4b}"
-if ! command -v ollama >/dev/null 2>&1; then
-  curl -fsSL https://ollama.com/install.sh | sh
-fi
-pgrep -f 'ollama serve' >/dev/null 2>&1 || (nohup ollama serve >/tmp/ollama.log 2>&1 &)
-for i in $(seq 1 30); do curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1 && break; sleep 2; done
-curl -fsS http://127.0.0.1:11434/api/tags | grep -q "\"name\":\"$MODEL\"" || \
-  curl -fsS -X POST http://127.0.0.1:11434/api/pull -H 'Content-Type: application/json' \
-    -d "{\"name\":\"$MODEL\",\"stream\":false}" | tail -c 200
-if ! pgrep -f 'cloudflared tunnel' >/dev/null 2>&1; then
-  [ -x /tmp/cloudflared ] || curl -fsSL -o /tmp/cloudflared \
-    https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
-  chmod +x /tmp/cloudflared
-  (nohup /tmp/cloudflared tunnel --url http://127.0.0.1:11434 --no-autoupdate >/tmp/cloudflared.log 2>&1 &)
-fi
-for i in $(seq 1 30); do
-  URL=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cloudflared.log | tail -1 || true)
-  [ -n "$URL" ] && break
-  sleep 2
-done
-echo "QWEN_URL=$URL"
-curl -fsS -X POST "${URL%/}/v1/chat/completions" -H 'Content-Type: application/json' \
-  -d "{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"2+2?\"}]}" | head -c 500
-echo
-REMOTE
+          set -euo pipefail
+          MODEL="${MODEL:-qwen3:4b}"
+          if ! command -v ollama >/dev/null 2>&1; then
+            curl -fsSL https://ollama.com/install.sh | sh
+          fi
+          pgrep -f 'ollama serve' >/dev/null 2>&1 || (nohup ollama serve >/tmp/ollama.log 2>&1 &)
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1 && break; sleep 2; done
+          curl -fsS http://127.0.0.1:11434/api/tags | grep -q "\"name\":\"$MODEL\"" || \
+            curl -fsS -X POST http://127.0.0.1:11434/api/pull -H 'Content-Type: application/json' \
+              -d "{\"name\":\"$MODEL\",\"stream\":false}" | tail -c 200
+          if ! pgrep -f 'cloudflared tunnel' >/dev/null 2>&1; then
+            [ -x /tmp/cloudflared ] || curl -fsSL -o /tmp/cloudflared \
+              https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+            chmod +x /tmp/cloudflared
+            (nohup /tmp/cloudflared tunnel --url http://127.0.0.1:11434 --no-autoupdate >/tmp/cloudflared.log 2>&1 &)
+          fi
+          for i in $(seq 1 30); do
+            URL=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cloudflared.log | tail -1 || true)
+            [ -n "$URL" ] && break
+            sleep 2
+          done
+          echo "QWEN_URL=$URL"
+          curl -fsS -X POST "${URL%/}/v1/chat/completions" -H 'Content-Type: application/json' \
+            -d "{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"2+2?\"}]}" | head -c 500
+          echo
+          REMOTE
           gh codespace ssh -c "$NAME" -- "bash -s" < "$RUNNER_TEMP/remote.sh" | tee -a "$RUNNER_TEMP/remote.out"
           URL="$(grep -m1 '^QWEN_URL=' "$RUNNER_TEMP/remote.out" | cut -d= -f2-)"
           [ -n "$URL" ] || { echo "::error::Could not obtain tunnel URL"; exit 1; }
