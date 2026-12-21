@@ -1,0 +1,26 @@
+# Optional alternative to qwen-vm/install.sh (if you prefer Docker).
+# Usage: docker compose -f qwen-vm/docker-compose.yml up -d
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: qwen-ollama
+    restart: unless-stopped
+    ports:
+      - "${QWEN_LISTEN:-127.0.0.1}:${QWEN_PORT:-11434}:11434"
+    environment:
+      OLLAMA_HOST: 0.0.0.0:11434
+      OLLAMA_KEEP_ALIVE: 30m
+      OLLAMA_MAX_LOADED_MODELS: 2
+    volumes:
+      - ollama_data:/root/.ollama
+    # Uncomment for NVIDIA GPU hosts:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+volumes:
+  ollama_data:

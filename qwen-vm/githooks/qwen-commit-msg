@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# git commit-msg hook: ask Qwen (on your VM) to write/improve the commit message.
+#
+#   QWEN_BASE=http://<vm>:8080/v1 QWEN_API_KEY=... \
+#   git config core.hooksPath qwen-vm/githooks
+#
+# Set QWEN_COMMIT_HOOK=0 to skip it for a single commit.
+set -uo pipefail
+
+[ "${QWEN_COMMIT_HOOK:-1}" = "0" ] && exit 0
+MSG_FILE="$1"
+BASE="${QWEN_BASE:-http://127.0.0.1:8080/v1}"
+KEY="${QWEN_API_KEY:-}"
+MODEL="${QWEN_MODEL:-qwen3:4b}"
+
+command -v curl >/dev/null 2>&1 || exit 0
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
+  ${KEY:+-H "Authorization: Bearer $KEY"} "$BASE/models" 2>/dev/null || echo 000)"
+if [ "$STATUS" != "200" ]; then
+  echo "qwen-commit-msg: endpoint unavailable at $BASE (HTTP $STATUS), keeping your message" >&2
+  exit 0
+fi
+
+DIFF="$(git diff --cached --stat -- . 2>/dev/null | head -c 4000)"
+if [ -z "$DIFF" ]; then exit 0; fi
+
+BODY="$(printf '%s\n' "Напиши короткое сообщение коммита на английском (Conventional Commits, первая строка ≤72 символов), одна строка, без кавычек и без Markdown. Изменения:" "$DIFF")"
+PAYLOAD="$(python3 - "$MODEL" "$BODY" <<'PY'
+import json, sys
+model, prompt = sys.argv[1], sys.argv[2]
+print(json.dumps({"model": model, "stream": False,
+                  "messages": [{"role": "user", "content": prompt}],
+                  "options": {"num_ctx": 2048}}))
+PY
+)"
+RESP="$(curl -fsS --max-time 120 ${KEY:+-H "Authorization: Bearer $KEY"} \
+  -H 'Content-Type: application/json' -d "$PAYLOAD" "$BASE/chat/completions" 2>/dev/null)" || {
+  echo "qwen-commit-msg: Qwen request failed, keeping your message" >&2; exit 0; }
+
+SUGGESTED="$(python3 - "$RESP" <<'PY'
+import json, sys
+try:
+    d = json.loads(sys.argv[1])
+    txt = d["choices"][0]["message"]["content"].strip()
+    # Qwen3 may emit a reasoning block first
+    if "</think>" in txt: txt = txt.split("</think>")[-1].strip()
+    txt = txt.splitlines()[0].strip().strip('"` ')
+    print(txt[:72])
+except Exception: print("")
+PY
+)"
+
+if [ -n "$SUGGESTED" ]; then
+  if [ -s "$MSG_FILE" ] && ! grep -q '^# Please enter the commit message' "$MSG_FILE"; then
+    :
+  else
+    printf '%s\n' "$SUGGESTED" > "$MSG_FILE"
+    echo "qwen-commit-msg: suggested -> $SUGGESTED" >&2
+  fi
+fi
+exit 0
