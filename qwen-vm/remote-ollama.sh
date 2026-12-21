@@ -9,6 +9,7 @@ MODEL="${MODEL:-qwen3:4b}"
 THINK="${OLLAMA_THINK:-false}"
 RELAY_PORT="${RELAY_PORT:-8787}"
 RELAY_DIR="${RELAY_DIR:-$HOME/qwen-relay}"
+mkdir -p "$RELAY_DIR"
 RELAY_KEY="$(grep -m1 '^RELAY_KEY=' "$RELAY_DIR/relay.env" 2>/dev/null | cut -d= -f2- || true)"
 [ -n "$RELAY_KEY" ] || RELAY_KEY="${RELAY_KEY_ENV:-change-me}"
 
@@ -34,8 +35,11 @@ curl -fsS -X POST http://127.0.0.1:11434/api/generate -H 'Content-Type: applicat
 
 # --- relay ----------------------------------------------------------------
 if [ ! -f "$RELAY_DIR/relay.py" ]; then
-  echo "relay.py missing in $RELAY_DIR — install it first (workflow step 'Install relay')" >&2
-  exit 1
+  # self-heal: fetch the relay from the public repo if the workflow step was skipped
+  curl -fsSL "https://raw.githubusercontent.com/gggbro216-sketch/-/main/qwen-vm/relay.py" \
+    -o "$RELAY_DIR/relay.py" || { echo "relay.py missing and download failed" >&2; exit 1; }
+  [ -s "$RELAY_DIR/relay.env" ] || printf 'RELAY_KEY=%s\n' "$RELAY_KEY" > "$RELAY_DIR/relay.env"
+  chmod 600 "$RELAY_DIR/relay.env"
 fi
 if ! pgrep -f "relay.py" >/dev/null 2>&1; then
   (cd "$RELAY_DIR" && RELAY_KEY="$RELAY_KEY" RELAY_PORT="$RELAY_PORT" \

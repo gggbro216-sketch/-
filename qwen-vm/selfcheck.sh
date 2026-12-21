@@ -37,4 +37,5 @@ grep -q 'qwen3:4b' "$ROOT/qwen-vm/remote-ollama.sh" && echo "ok  model tag"
 if command -v node >/dev/null 2>&1; then
   node --check "$ROOT/cloudflare-worker/worker.js" && echo "ok  worker.js"
 fi
+bash "$ROOT/qwen-vm/test-relay.sh"
 echo "selfcheck passed"
