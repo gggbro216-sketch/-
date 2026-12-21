@@ -34,12 +34,28 @@ curl -fsS -X POST http://127.0.0.1:11434/api/generate -H 'Content-Type: applicat
   -d "{\"model\":\"$MODEL\",\"keep_alive\":\"2h\"}" >/dev/null 2>&1 || true
 
 # --- relay ----------------------------------------------------------------
-if [ ! -f "$RELAY_DIR/relay.py" ]; then
-  # self-heal: fetch the relay from the public repo if the workflow step was skipped
-  curl -fsSL "https://raw.githubusercontent.com/gggbro216-sketch/-/main/qwen-vm/relay.py" \
-    -o "$RELAY_DIR/relay.py" || { echo "relay.py missing and download failed" >&2; exit 1; }
-  [ -s "$RELAY_DIR/relay.env" ] || printf 'RELAY_KEY=%s\n' "$RELAY_KEY" > "$RELAY_DIR/relay.env"
-  chmod 600 "$RELAY_DIR/relay.env"
+LIVE_URL="$(grep -hEo 'https://[a-z0-9-]+\.trycloudflare\.com' "$RELAY_DIR/cloudflared.log" 2>/dev/null | tail -1 || true)"
+# relay.py is kept in sync with the repo (sha256 marker in relay.env). If the
+# local copy is missing or outdated it is downloaded from the public repo, so
+# a Codespace created by an older workflow still gets the fixed relay.
+SRC="https://raw.githubusercontent.com/gggbro216-sketch/-/main/qwen-vm/relay.py"
+if [ -n "${REPO_DIR:-}" ] && [ -f "$REPO_DIR/qwen-vm/relay.py" ]; then
+  cp "$REPO_DIR/qwen-vm/relay.py" "$RELAY_DIR/relay.py.new"
+else
+  curl -fsSL "$SRC" -o "$RELAY_DIR/relay.py.new" || cp "$RELAY_DIR/relay.py" "$RELAY_DIR/relay.py.new" 2>/dev/null || true
+fi
+if [ -s "$RELAY_DIR/relay.py.new" ]; then
+  OLD="$(sha256sum "$RELAY_DIR/relay.py" 2>/dev/null | cut -d' ' -f1 || true)"
+  NEW="$(sha256sum "$RELAY_DIR/relay.py.new" | cut -d' ' -f1)"
+  if [ "$OLD" != "$NEW" ]; then
+    mv -f "$RELAY_DIR/relay.py.new" "$RELAY_DIR/relay.py"
+    pkill -f 'relay.py' >/dev/null 2>&1 || true
+    sleep 1
+    echo "relay.py updated ($NEW)"
+  else
+    rm -f "$RELAY_DIR/relay.py.new"
+  fi
+  grep -q "^RELAY_SHA=$NEW$" "$RELAY_DIR/relay.env" 2>/dev/null || echo "RELAY_SHA=$NEW" >> "$RELAY_DIR/relay.env"
 fi
 if ! pgrep -f "relay.py" >/dev/null 2>&1; then
   (cd "$RELAY_DIR" && RELAY_KEY="$RELAY_KEY" RELAY_PORT="$RELAY_PORT" \
@@ -50,11 +66,15 @@ for i in $(seq 1 20); do
   curl -fsS -H "Authorization: Bearer $RELAY_KEY" "http://127.0.0.1:$RELAY_PORT/v1/models" >/dev/null 2>&1 && break
   sleep 1
 done
+# start a fresh tunnel only when the running relay is not reachable through it
+if [ -n "$LIVE_URL" ]; then
+  H="$(curl -s -m 15 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $RELAY_KEY" "$LIVE_URL/v1/models" || true)"
+  [ "$H" = "200" ] || LIVE_URL=""
+fi
 
 # --- quick tunnel -> relay -------------------------------------------------
 # Reuse an existing quick tunnel for this relay port if one is still alive,
 # otherwise start a fresh one.
-LIVE_URL="$(grep -hEo 'https://[a-z0-9-]+\.trycloudflare\.com' "$RELAY_DIR/cloudflared.log" 2>/dev/null | tail -1 || true)"
 if [ -n "$LIVE_URL" ] && pgrep -f "cloudflared tunnel --url http://127.0.0.1:$RELAY_PORT" >/dev/null 2>&1; then
   URL="$LIVE_URL"
 else
