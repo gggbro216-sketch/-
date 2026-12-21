@@ -23,7 +23,7 @@ ALLOWED = ("/v1/models", "/v1/chat/completions", "/api/tags", "/health")
 
 
 class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"          # keep-alive like a real API server
+    protocol_version = "HTTP/1.0"          # httpx's default: Connection: close per response
 
     def log_message(self, *a):
         sys.stderr.write("[relay] " + (a[0] % a[1:]) + "\n")
@@ -33,6 +33,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Connection", "close")
         for k, v in extra:
             self.send_header(k, v)
         self.send_header("Content-Length", str(len(body)))
@@ -80,16 +81,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- HTTP verbs ------------------------------------------------------
     def do_OPTIONS(self):
-        try:
-            self._read_body()
-        except Exception:  # noqa: BLE001
-            self.close_connection = True
-        self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "authorization, content-type, x-api-key")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Content-Length", "0")
-        self.end_headers()
+        self._send(204, b"", "text/plain", (
+            ("Access-Control-Allow-Headers", "authorization, content-type, x-api-key"),
+            ("Access-Control-Allow-Methods", "GET, POST, OPTIONS")))
 
     def do_GET(self):
         try:
@@ -165,19 +159,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
             self.end_headers()
+            self.close_connection = True
             try:
                 while True:
-                    chunk = resp.read1(1024) if hasattr(resp, "read1") else resp.read(1024)
+                    chunk = resp.read1(2048) if hasattr(resp, "read1") else resp.read(2048)
                     if not chunk:
                         break
-                    self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                    self.wfile.write(chunk)
                     self.wfile.flush()
-                self.wfile.write(b"0\r\n\r\n")
-                self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):
-                self.close_connection = True
+                pass
             return
 
     def do_HEAD(self):
@@ -185,8 +178,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server(ThreadingHTTPServer):
-    daemon_threads = True
-    allow_reuse_address = True
+    daemon_threads = True      # close the connection after each response: proxies
+    allow_reuse_address = True # (cloudflared) re-frame bodies, keep-alive only adds risk
     request_queue_size = 64
 
 
