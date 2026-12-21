@@ -14,8 +14,10 @@ KEY="${QWEN_API_KEY:-}"
 MODEL="${QWEN_MODEL:-qwen3:4b}"
 
 command -v curl >/dev/null 2>&1 || exit 0
+AUTH_CURL=()
+[ -n "$KEY" ] && AUTH_CURL=(-H "Authorization: Bearer $KEY")
 STATUS="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
-  ${KEY:+-H "Authorization: Bearer $KEY"} "$BASE/models" 2>/dev/null || echo 000)"
+  "${AUTH_CURL[@]}" "$BASE/models" 2>/dev/null || echo 000)"
 if [ "$STATUS" != "200" ]; then
   echo "qwen-commit-msg: endpoint unavailable at $BASE (HTTP $STATUS), keeping your message" >&2
   exit 0
@@ -33,7 +35,7 @@ print(json.dumps({"model": model, "stream": False,
                   "options": {"num_ctx": 2048}}))
 PY
 )"
-RESP="$(curl -fsS --max-time 120 ${KEY:+-H "Authorization: Bearer $KEY"} \
+RESP="$(curl -fsS --max-time 120 "${AUTH_CURL[@]}" \
   -H 'Content-Type: application/json' -d "$PAYLOAD" "$BASE/chat/completions" 2>/dev/null)" || {
   echo "qwen-commit-msg: Qwen request failed, keeping your message" >&2; exit 0; }
 
