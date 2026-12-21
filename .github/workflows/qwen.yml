@@ -20,7 +20,6 @@ on:
 
 permissions:
   contents: read
-  codespaces: write
 
 env:
   CS_NAME: qwen-4b
