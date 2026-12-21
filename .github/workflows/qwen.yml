@@ -93,6 +93,8 @@ jobs:
           set -euo pipefail
           export NAME='${{ steps.cs.outputs.name }}'
           # timeout guards against a hung tunnel start (set -o pipefail + tee keeps the log)
+          # always push the fresh relay so the Codespace runs the repo version
+          gh codespace ssh -c "$NAME" -- "mkdir -p \$HOME/qwen-relay && cat > \$HOME/qwen-relay/relay.py" < qwen-vm/relay.py
           timeout 420 gh codespace ssh -c "$NAME" -- "bash -s" < qwen-vm/remote-ollama.sh | tee "$RUNNER_TEMP/qwen.out" || true
           URL="$(grep -m1 -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$RUNNER_TEMP/qwen.out" || true)"
           [ -n "$URL" ] || { echo "::error::No tunnel URL (see log)"; exit 1; }
