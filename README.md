@@ -13,3 +13,8 @@ sudo bash qwen-vm/install.sh
 ```
 
 Подробности: [qwen-vm/README.md](qwen-vm/README.md).
+
+## Постоянный URL Qwen 4B
+
+`qwen-vm/README-stable-url.md` — схема с Cloudflare Worker + именованным туннелем
+(URL не меняется), а `qwen-vm/README-codespace.md` — быстрый временный quick tunnel.
