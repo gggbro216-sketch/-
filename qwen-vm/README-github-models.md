@@ -55,7 +55,22 @@ curl -s https://models.github.ai/inference/chat/completions \
 - Токен действует до срока, указанного при создании (например 90 дней).
 - Лимиты обходятся несколькими аккаунтами/токенами (это ваш аккаунт, не шарьте токен).
 
-## 5. Использование в GitHub Actions
+## 5. Важно: ответ должен быть JSON
+
+Если на запрос приходит просто `OK` (HTTP 200, `content-type: text/plain`) —
+это фильтр/заглушка сети (в РФ бывает), а не GitHub Models: такой ответ
+приходит даже с заведомо неверным токеном и без него.
+Настоящий ответ — JSON:
+
+```json
+{"id":"chatcmpl-...","object":"chat.completion","choices":[{"message":{"role":"assistant","content":"..."}}],...}
+```
+
+- Проверьте через VPN/другую сеть.
+- Проверьте, что токен fine-grained с **Models: read**, и что запрос идёт на
+  `https://models.github.ai/inference/chat/completions`.
+
+## 6. Использование в GitHub Actions
 
 Workflow может обращаться к Models через `permissions: models: read`
 (`${{ secrets.GITHUB_TOKEN }}`), а для локальных вызовов или других репозиториев
@@ -65,7 +80,7 @@ Workflow может обращаться к Models через `permissions: mode
 gh secret set GITHUB_PAT -R gggbro216-sketch/-
 ```
 
-## 6. «Qwen 4B» из GitHub
+## 7. «Qwen 4B» из GitHub
 
 Среди бесплатных моделей GitHub Models есть и семейство Qwen (поиск по каталогу:
 https://github.com/marketplace/models?query=qwen). Если нужной 4B нет,
