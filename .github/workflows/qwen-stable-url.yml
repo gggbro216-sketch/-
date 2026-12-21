@@ -162,12 +162,12 @@ jobs:
           WORK="$(mktemp -d)"
           cp -r cloudflare-worker/. "$WORK/"
           cat > "$WORK/wrangler.toml" <<TOML
-name = "qwen-relay"
-main = "worker.js"
-compatibility_date = "2026-01-01"
-workers_dev = false
-routes = [{ pattern = "$HOST/qwen/*", zone_name = "$HOST" }]
-TOML
+          name = "qwen-relay"
+          main = "worker.js"
+          compatibility_date = "2026-01-01"
+          workers_dev = false
+          routes = [{ pattern = "$HOST/qwen/*", zone_name = "$HOST" }]
+          TOML
           export CLOUDFLARE_API_TOKEN="$CF_API_TOKEN"
           export CLOUDFLARE_ACCOUNT_ID="$(curl -fsS -H "Authorization: Bearer $CF_API_TOKEN" "https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID" | python3 -c 'import json,sys;print(json.load(sys.stdin)["result"]["account"]["id"])')"
           cd "$WORK"
