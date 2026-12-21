@@ -1,0 +1,4 @@
+name = "qwen-relay"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+# routes/zone are filled in by the workflow; KV binding is created there too.

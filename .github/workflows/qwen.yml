@@ -71,31 +71,37 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
         run: gh extension install github/gh-codespace || true
 
-      - name: Setup Qwen inside the Codespace
+      - name: Install relay into the Codespace
         env:
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          RELAY_KEY: ${{ secrets.QWEN_API_KEY || 'change-me' }}
+        run: |
+          set -euo pipefail
+          NAME='${{ steps.cs.outputs.name }}'
+          gh codespace ssh -c "$NAME" -- "mkdir -p \$HOME/qwen-relay" || { echo "::error::gh codespace ssh failed"; exit 1; }
+          gh codespace ssh -c "$NAME" -- "cat > \$HOME/qwen-relay/relay.py" < qwen-vm/relay.py
+          printf 'RELAY_KEY=%s\n' "$RELAY_KEY" > "$RUNNER_TEMP/relay.env"
+          gh codespace ssh -c "$NAME" -- "cat > \$HOME/qwen-relay/relay.env && chmod 600 \$HOME/qwen-relay/relay.env" < "$RUNNER_TEMP/relay.env"
+
+      - name: Start Qwen + relay + quick tunnel inside the Codespace
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          GH_PAT: ${{ secrets.GH_PAT || github.token }}
           MODEL: ${{ inputs.model || 'qwen3:4b' }}
         run: |
           set -euo pipefail
           NAME='${{ steps.cs.outputs.name }}'
-          # remote-ollama.sh returns non-zero while the freshly created tunnel is
-          # still propagating in DNS; that is expected, the URL is printed anyway.
           gh codespace ssh -c "$NAME" -- "bash -s" < qwen-vm/remote-ollama.sh | tee "$RUNNER_TEMP/qwen.out" || true
           URL="$(grep -m1 -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$RUNNER_TEMP/qwen.out" || true)"
-          if [ -z "$URL" ]; then
-            echo "::error::gh codespace ssh failed — put a classic PAT with 'codespace' scope into secret GH_PAT"; exit 1
-          fi
-          # wait until the tunnel answers
+          [ -n "$URL" ] || { echo "::error::No tunnel URL (see log)"; exit 1; }
           for i in $(seq 1 30); do
-            if curl -fsS --max-time 10 "$URL/api/tags" >/dev/null 2>&1; then echo "tunnel ready after ${i}x5s"; break; fi
+            curl -fsS --max-time 10 "$URL/health" >/dev/null 2>&1 && { echo "tunnel ready after ${i}x5s"; break; }
             sleep 5
           done
-          curl -fsS --max-time 10 "$URL/api/tags" >/dev/null || { echo "::error::Tunnel did not become reachable"; exit 1; }
+          curl -fsS --max-time 10 "$URL/health" >/dev/null || { echo "::error::Tunnel did not become reachable"; exit 1; }
+          GH_TOKEN="$GH_PAT" gh variable set QWEN_TUNNEL_URL -R "${{ github.repository }}" --body "$URL" || true
           {
-            echo "### Qwen endpoint"
+            echo "### Qwen endpoint (temporary, serves relay on :8787)"
             echo "- Base URL: \`${URL%/}/v1\`"
-            echo "- Model: \`${MODEL}\`"
-            echo "- Auth: не требуется (quick tunnel)"
-            echo "- Test: \`curl ${URL%/}/v1/chat/completions -H 'Content-Type: application/json' -d '{\"model\":\"${MODEL}\",\"messages\":[{\"role\":\"user\",\"content\":\"2+2?\"}]}'\`"
+            echo "- API key: repository secret QWEN_API_KEY"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "QWEN_URL=$URL"

@@ -1,0 +1,183 @@
+name: Qwen 4B stable URL
+
+# Turns the Codespace Qwen into a STABLE public endpoint:
+#   https://<your-zone>/qwen/v1/chat/completions   (Authorization: Bearer <QWEN_API_KEY>)
+#
+# Flow:
+#   1. find the Codespace and wait until Available;
+#   2. upload qwen-vm/relay.py (Bearer-key proxy, only /v1/* and /api/tags)
+#      plus QWEN_API_KEY into the Codespace and start Ollama + qwen3:4b + relay;
+#   3. create/reuse the Cloudflare named tunnel "qwen-ollama" (config in
+#      Cloudflare, ingress http://127.0.0.1:8787) and run cloudflared in the
+#      Codespace with its token;
+#   4. deploy the Worker (cloudflare-worker/worker.js) on the zone route
+#      qwen.example.com/qwen/* -> proxies to the tunnel via KV "tunnel_url".
+#
+# Required secrets: GH_PAT (classic PAT, scope codespace), CF_API_TOKEN,
+#                   CF_ZONE_ID, QWEN_API_KEY.
+# Optional: CF_QWEN_HOSTNAME (e.g. qwen.example.com, default: zone apex).
+on:
+  workflow_dispatch:
+    inputs:
+      codespace:
+        description: "Codespace name (empty -> newest of this repo)"
+        default: ""
+      model:
+        description: "Ollama model tag"
+        default: "qwen3:4b"
+
+permissions:
+  contents: read
+
+env:
+  BOT_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+
+jobs:
+  stable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find Codespace
+        id: cs
+        env:
+          TOKEN: ${{ secrets.GH_PAT || github.token }}
+          WANT: ${{ inputs.codespace }}
+        run: |
+          set -euo pipefail
+          API="https://api.github.com/repos/${{ github.repository }}/codespaces"
+          LIST="$(curl -fsS -H "Authorization: Bearer $TOKEN" "$API" | python3 -c 'import json,sys;print(" ".join(c["name"] for c in json.load(sys.stdin).get("codespaces",[]) if c.get("state") in ("Available","Starting","Provisioning")))')"
+          NAME="$(printf '%s\n' "$LIST" | grep -m1 -E "${WANT:-.}" || true)"
+          [ -n "$NAME" ] || { echo "::error::No Codespace found (want='$WANT')"; exit 1; }
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "Codespace: $NAME"
+
+      - name: Wait until Codespace is Available
+        env:
+          TOKEN: ${{ secrets.GH_PAT || github.token }}
+        run: |
+          set -euo pipefail
+          NAME='${{ steps.cs.outputs.name }}'
+          curl -fsS -X POST -H "Authorization: Bearer $TOKEN" \
+            "https://api.github.com/user/codespaces/$NAME/start" >/dev/null || true
+          for i in $(seq 1 45); do
+            S="$(curl -fsS -H "Authorization: Bearer $TOKEN" \
+              "https://api.github.com/user/codespaces/$NAME" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state"))' || echo unknown)"
+            echo "[$i] $S"
+            [ "$S" = "Available" ] && exit 0
+            sleep 10
+          done
+          echo "::error::Codespace did not become Available"; exit 1
+
+      - name: Install gh-codespace extension
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+        run: gh extension install github/gh-codespace || true
+
+      - name: Install relay into the Codespace
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          RELAY_KEY: ${{ secrets.QWEN_API_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$RELAY_KEY" ] || { echo "::error::Secret QWEN_API_KEY is empty"; exit 1; }
+          NAME='${{ steps.cs.outputs.name }}'
+          gh codespace ssh -c "$NAME" -- "mkdir -p \$HOME/qwen-relay" || { echo "::error::gh codespace ssh failed"; exit 1; }
+          gh codespace ssh -c "$NAME" -- "cat > \$HOME/qwen-relay/relay.py" < qwen-vm/relay.py
+          printf 'RELAY_KEY=%s\n' "$RELAY_KEY" > "$RUNNER_TEMP/relay.env"
+          gh codespace ssh -c "$NAME" -- "cat > \$HOME/qwen-relay/relay.env && chmod 600 \$HOME/qwen-relay/relay.env" < "$RUNNER_TEMP/relay.env"
+
+      - name: Start Ollama, model and relay
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          MODEL: ${{ inputs.model || 'qwen3:4b' }}
+        run: |
+          set -euo pipefail
+          NAME='${{ steps.cs.outputs.name }}'
+          gh codespace ssh -c "$NAME" -- "bash -s" < qwen-vm/remote-serve.sh | tee "$RUNNER_TEMP/serve.out" || true
+          grep -q 'RELAY_OK' "$RUNNER_TEMP/serve.out" || { echo "::error::Relay did not start (see log)"; exit 1; }
+
+      - name: Named Cloudflare tunnel
+        id: tunnel
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
+        run: |
+          set -euo pipefail
+          [ -n "$CF_API_TOKEN" ] && [ -n "$CF_ZONE_ID" ] || { echo "::error::Missing CF_API_TOKEN / CF_ZONE_ID secrets"; exit 1; }
+          API=https://api.cloudflare.com/client/v4
+          AUTH=(-H "Authorization: Bearer $CF_API_TOKEN" -H "Content-Type: application/json")
+          ACC="$(curl -fsS "${AUTH[@]}" "$API/zones/$CF_ZONE_ID" | python3 -c 'import json,sys;print(json.load(sys.stdin)["result"]["account"]["id"])')"
+          TID="$(curl -fsS "${AUTH[@]}" "$API/accounts/$ACC/cfd_tunnel?is_deleted=false" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(next((t["id"] for t in d.get("result",[]) if t["name"]=="qwen-ollama"),""))')"
+          if [ -z "$TID" ]; then
+            TID="$(curl -fsS -X POST "${AUTH[@]}" "$API/accounts/$ACC/cfd_tunnel" \
+              -d '{"name":"qwen-ollama","config_src":"cloudflare"}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["result"]["id"])')"
+          fi
+          curl -fsS -X PUT "${AUTH[@]}" "$API/accounts/$ACC/cfd_tunnel/$TID/configurations" \
+            -d '{"config":{"ingress":[{"hostname":"*","service":"http://127.0.0.1:8787"},{"service":"http_status:404"}]}}' >/dev/null
+          TOKEN="$(curl -fsS -X POST "${AUTH[@]}" "$API/accounts/$ACC/cfd_tunnel/$TID/token" | python3 -c 'import json,sys;print(json.load(sys.stdin)["result"]["token"])')"
+          awk -v t="$TOKEN" 'BEGIN{print "{\"t\":\"" t "\"}"}' > "$RUNNER_TEMP/tunnel.json"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+          echo "tunnel_id=$TID" >> "$GITHUB_OUTPUT"
+          echo "tunnel_url=https://$TID.cfargotunnel.com" >> "$GITHUB_OUTPUT"
+
+      - name: Run cloudflared in the Codespace
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          TUNNEL_TOKEN: ${{ steps.tunnel.outputs.token }}
+        run: |
+          set -euo pipefail
+          NAME='${{ steps.cs.outputs.name }}'
+          printf '%s' "$TUNNEL_TOKEN" > "$RUNNER_TEMP/token.txt"
+          gh codespace ssh -c "$NAME" -- "cat > \$HOME/qwen-relay/tunnel.token && chmod 600 \$HOME/qwen-relay/tunnel.token" < "$RUNNER_TEMP/token.txt"
+          flush() {
+            gh codespace ssh -c "$NAME" -- "cat > \$HOME/qwen-relay/run-cloudflared.sh && chmod +x \$HOME/qwen-relay/run-cloudflared.sh" < qwen-vm/run-cloudflared.sh
+          }
+          flush
+          gh codespace ssh -c "$NAME" -- "bash \$HOME/qwen-relay/run-cloudflared.sh" | tail -5
+
+      - name: Deploy Worker (stable route)
+        id: tunnel_host
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
+          HOST: ${{ vars.QWEN_HOST || secrets.CF_QWEN_HOSTNAME }}
+        run: |
+          set -euo pipefail
+          [ -n "$HOST" ] || HOST="$(curl -fsS -H "Authorization: Bearer $CF_API_TOKEN" "https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID" | python3 -c 'import json,sys;print(json.load(sys.stdin)["result"]["name"])')"
+          HOST="$(printf '%s' "$HOST" | sed -E 's#^https?://##; s#/.*$##')"
+          echo "host=$HOST" >> "$GITHUB_OUTPUT"
+          echo "Stable URL will be: https://$HOST/qwen/"
+
+      - name: Deploy Worker to the zone route
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
+          QWEN_API_KEY: ${{ secrets.QWEN_API_KEY }}
+          HOST: ${{ steps.tunnel_host.outputs.host }}
+          TUNNEL_URL: ${{ steps.tunnel.outputs.tunnel_url }}
+        run: |
+          set -euo pipefail
+          WORK="$(mktemp -d)"
+          cp -r cloudflare-worker/. "$WORK/"
+          cat > "$WORK/wrangler.toml" <<TOML
+name = "qwen-relay"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+workers_dev = false
+routes = [{ pattern = "$HOST/qwen/*", zone_name = "$HOST" }]
+TOML
+          export CLOUDFLARE_API_TOKEN="$CF_API_TOKEN"
+          export CLOUDFLARE_ACCOUNT_ID="$(curl -fsS -H "Authorization: Bearer $CF_API_TOKEN" "https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID" | python3 -c 'import json,sys;print(json.load(sys.stdin)["result"]["account"]["id"])')"
+          cd "$WORK"
+          npm i --silent wrangler@4 >/dev/null 2>&1
+          npx wrangler deploy --var "QWEN_API_KEY:$QWEN_API_KEY" --var "QWEN_PREFIX:/qwen" --var "TUNNEL_URL:$TUNNEL_URL"
+          echo "STABLE_BASE=https://$HOST/qwen/v1" >> "$GITHUB_ENV"
+          echo "STABLE_BASE=https://$HOST/qwen/v1" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "### Stable Qwen endpoint"
+            echo "- Base URL: \`https://$HOST/qwen/v1\`"
+            echo "- Model: \`qwen3:4b\`"
+            echo "- API key: repository secret QWEN_API_KEY"
+          } >> "$GITHUB_STEP_SUMMARY"
