@@ -6,6 +6,11 @@ on:
       - "qwen-vm/**"
       - ".github/workflows/qwen*.yml"
   workflow_dispatch:
+    inputs:
+      smoke:
+        description: "Also smoke-test the first step of the Codespace workflow (no Codespace required)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
