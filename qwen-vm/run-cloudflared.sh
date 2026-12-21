@@ -10,7 +10,7 @@ if ! command -v cloudflared >/dev/null 2>&1; then
   sudo mv /tmp/cloudflared /usr/local/bin/cloudflared 2>/dev/null || cp /tmp/cloudflared "$DIR/cloudflared"
 fi
 BIN="$(command -v cloudflared || echo "$DIR/cloudflared")"
-pkill -f 'cloudflared tunnel' >/dev/null 2>&1 || true
-nohup "$BIN" tunnel run --token "$TOKEN" >"$DIR/cloudflared.log" 2>&1 &
+pkill -f 'cloudflared tunnel run' >/dev/null 2>&1 || true
+setsid nohup "$BIN" tunnel run --token "$TOKEN" </dev/null >"$DIR/cloudflared.log" 2>&1 &
 sleep 3
 tail -5 "$DIR/cloudflared.log" || true

@@ -131,11 +131,8 @@ jobs:
           NAME='${{ steps.cs.outputs.name }}'
           printf '%s' "$TUNNEL_TOKEN" > "$RUNNER_TEMP/token.txt"
           gh codespace ssh -c "$NAME" -- "cat > \$HOME/qwen-relay/tunnel.token && chmod 600 \$HOME/qwen-relay/tunnel.token" < "$RUNNER_TEMP/token.txt"
-          flush() {
-            gh codespace ssh -c "$NAME" -- "cat > \$HOME/qwen-relay/run-cloudflared.sh && chmod +x \$HOME/qwen-relay/run-cloudflared.sh" < qwen-vm/run-cloudflared.sh
-          }
-          flush
-          gh codespace ssh -c "$NAME" -- "bash \$HOME/qwen-relay/run-cloudflared.sh" | tail -5
+          gh codespace ssh -c "$NAME" -- "cat > \$HOME/qwen-relay/run-cloudflared.sh && chmod +x \$HOME/qwen-relay/run-cloudflared.sh" < qwen-vm/run-cloudflared.sh
+          timeout 120 gh codespace ssh -c "$NAME" -- "bash \$HOME/qwen-relay/run-cloudflared.sh" || true
 
       - name: Deploy Worker (stable route)
         id: tunnel_host
