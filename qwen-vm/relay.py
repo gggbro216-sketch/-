@@ -23,8 +23,8 @@ ALLOWED = ("/v1/models", "/v1/chat/completions", "/api/tags", "/health")
 
 
 class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"          # cloudflared re-frames bodies; keep-alive is fine
-    # as long as every request body is fully drained before replying
+    protocol_version = "HTTP/1.0"          # one request per connection: 100% deterministic
+    # across cloudflared/python's differing body/keep-alive handling
 
     def log_message(self, *a):
         sys.stderr.write("[relay] " + (a[0] % a[1:]) + "\n")
@@ -80,6 +80,33 @@ class Handler(BaseHTTPRequestHandler):
         return self.rfile.read(n) if n > 0 else b""
 
     # ---- HTTP verbs ------------------------------------------------------
+    def handle_one_request(self):
+        # HTTP/1.1 keep-alive safety: even when an error is raised or a handler
+        # returns early, the request body must not stay in the socket, otherwise
+        # the next request on this connection is parsed from the leftovers.
+        try:
+            super().handle_one_request()
+        finally:
+            try:
+                if getattr(self, "rfile", None) is not None and self.close_connection is False:
+                    self._drain_pending()
+            except Exception:  # noqa: BLE001
+                self.close_connection = True
+
+    def _drain_pending(self):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            n = 0
+        if n <= 0:
+            return
+        remain = n
+        while remain > 0:
+            data = self.rfile.read(min(remain, 65536))
+            if not data:
+                break
+            remain -= len(data)
+
     def do_OPTIONS(self):
         self._send(204, b"", "text/plain", (
             ("Access-Control-Allow-Headers", "authorization, content-type, x-api-key"),
